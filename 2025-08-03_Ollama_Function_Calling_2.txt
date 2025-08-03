@@ -1,0 +1,1617 @@
+╭───────────────────────────────────────────────────╮
+│ ✻ Welcome to Claude Code!                         │
+│                                                   │
+│   /help for help, /status for your current setup  │
+│                                                   │
+│   cwd: /Users/mn/github/lotti                     │
+╰───────────────────────────────────────────────────╯
+
+ ※ Tip: Press Esc twice to edit your previous messages
+
+> lib/features/ai/repository/ollama_inference_repository.dart
+  Comment on lines +491 to +603
+          request.headers['Content-Type'] = ollamaContentType;
+          request.body = jsonEncode({'name': modelName});
+
+          // Use a timeout for the entire send operation
+          final streamedResponse = await _retryWithExponentialBackoff(
+            operation: () async {
+              return _httpClient.send(request).timeout(installTimeout);
+            },
+            maxRetries: maxRetries,
+            baseDelay: baseDelay,
+            context: 'model installation',
+            timeoutErrorMessage:
+                'Model installation timed out after
+  ${installTimeout.inMinutes} minutes. This may be due to a slow connection
+   or a large model. Please check your internet connection and try again.',
+            networkErrorMessage:
+                'Network error during model installation. Please check your
+   connection and that the Ollama server is running.',
+          );
+
+          if (streamedResponse.statusCode != httpStatusOk) {
+            developer.log(
+              'Model installation failed: HTTP
+  ${streamedResponse.statusCode}',
+              name: 'OllamaInferenceRepository',
+            );
+            throw Exception(
+                'Failed to start model installation. (HTTP
+  ${streamedResponse.statusCode}) Please check your Ollama installation and
+   try again.');
+          }
+
+          await for (final chunk
+              in streamedResponse.stream.transform(utf8.decoder)) {
+            final lines =
+                chunk.split('\n').where((line) => line.trim().isNotEmpty);
+
+            for (final line in lines) {
+              Map<String, dynamic> data;
+              try {
+                data = jsonDecode(line) as Map<String, dynamic>;
+              } catch (e) {
+                // Skip malformed JSON lines
+                continue;
+              }
+
+              if (data.containsKey('error')) {
+                final errorMessage = data['error'] as String;
+                developer.log(
+                  'Model installation error: $errorMessage',
+                  name: 'OllamaInferenceRepository',
+                );
+                // Provide more specific error messages
+                if (errorMessage.contains('not found')) {
+                  throw Exception('Model installation failed: Model not
+  found.');
+                } else if (errorMessage.contains('disk full')) {
+                  throw Exception(
+                      'Model installation failed: Disk is full. Please free
+   up space and try again.');
+                } else if (errorMessage.contains('connection refused')) {
+                  throw Exception(
+                      'Model installation failed: Connection refused. Is
+  the Ollama server running?');
+                } else {
+                  throw Exception(
+                      'Model installation failed. Please check your Ollama
+  installation and try again.');
+                }
+              }
+
+              final status =
+                  data['status'] is String ? data['status'] as String : '';
+              final total = data['total'] is int ? data['total'] as int :
+  0;
+              final completed =
+                  data['completed'] is int ? data['completed'] as int : 0;
+
+              yield OllamaPullProgress(
+                status: status,
+                total: total,
+                completed: completed,
+                progress: total > 0 ? (completed / total) : 0.0,
+              );
+            }
+          }
+          // If we reach here, installation succeeded
+          break;
+        } on Exception catch (e) {
+          if (e is TimeoutException || e is SocketException) {
+            if (attempt >= maxRetries) {
+              if (e is TimeoutException) {
+                throw Exception(
+                    'Model installation timed out after
+  ${installTimeout.inMinutes} minutes. This may be due to a slow connection
+   or a large model. Please check your internet connection and try
+  again.');
+              } else {
+                throw Exception(
+                    'Network error during model installation. Please check
+  your connection and that the Ollama server is running.');
+              }
+            }
+            final reason = e is TimeoutException ? 'Timeout' : 'Network
+  error';
+            developer.log(
+                '$reason during model installation, retrying (attempt
+  $attempt)...',
+                name: 'OllamaInferenceRepository');
+            await Future<void>.delayed(baseDelay * (1 << (attempt - 1)));
+            continue;
+          }
+          // For all other errors, do not retry. Rethrow to preserve the
+  original error.
+          rethrow;
+        }
+      }
+    }
+  @gemini-code-assist gemini-code-assist bot 40 minutes ago
+   high
+
+  The installModel method contains a redundant while (true) loop for
+  retries. The _retryWithExponentialBackoff helper function, which is
+  called inside, already implements the necessary retry logic. This outer
+  loop is confusing and its retry condition for TimeoutException or
+  SocketException will not be triggered for exceptions thrown by the
+  helper, as the helper wraps them in a generic Exception. This makes the
+  outer retry logic ineffective and the code harder to understand. The
+  outer while loop and try-catch block should be removed to simplify the
+  code and rely solely on the _retryWithExponentialBackoff helper for
+  retries.
+
+    Stream<OllamaPullProgress> installModel(
+        String modelName, String baseUrl) async* {
+      const installTimeout = Duration(minutes: 10); // 10 minutes for large
+   models
+
+      final request = http.Request(
+        'POST',
+        Uri.parse('$baseUrl/api/pull'),
+      );
+      request.headers['Content-Type'] = ollamaContentType;
+      request.body = jsonEncode({'name': modelName});
+
+      // Use a timeout for the entire send operation
+      final streamedResponse = await _retryWithExponentialBackoff(
+        operation: () async {
+          return _httpClient.send(request).timeout(installTimeout);
+        },
+        maxRetries: 3,
+        baseDelay: const Duration(seconds: 2),
+        context: 'model installation',
+        timeoutErrorMessage:
+            'Model installation timed out after ${installTimeout.inMinutes}
+   minutes. This may be due to a slow connection or a large model. Please
+  check your internet connection and try again.',
+        networkErrorMessage:
+            'Network error during model installation. Please check your
+  connection and that the Ollama server is running.',
+      );
+
+      if (streamedResponse.statusCode != httpStatusOk) {
+        developer.log(
+          'Model installation failed: HTTP ${streamedResponse.statusCode}',
+          name: 'OllamaInferenceRepository',
+        );
+        throw Exception(
+            'Failed to start model installation. (HTTP
+  ${streamedResponse.statusCode}) Please check your Ollama installation and
+   try again.');
+      }
+
+      await for (final chunk
+          in streamedResponse.stream.transform(utf8.decoder)) {
+        final lines =
+            chunk.split('\n').where((line) => line.trim().isNotEmpty);
+
+        for (final line in lines) {
+          Map<String, dynamic> data;
+          try {
+            data = jsonDecode(line) as Map<String, dynamic>;
+          } catch (e) {
+            // Skip malformed JSON lines
+            continue;
+          }
+
+          if (data.containsKey('error')) {
+            final errorMessage = data['error'] as String;
+            developer.log(
+              'Model installation error: $errorMessage',
+              name: 'OllamaInferenceRepository',
+            );
+            // Provide more specific error messages
+            if (errorMessage.contains('not found')) {
+              throw Exception('Model installation failed: Model not
+  found.');
+            } else if (errorMessage.contains('disk full')) {
+              throw Exception(
+                  'Model installation failed: Disk is full. Please free up
+  space and try again.');
+            } else if (errorMessage.contains('connection refused')) {
+              throw Exception(
+                  'Model installation failed: Connection refused. Is the
+  Ollama server running?');
+            } else {
+              throw Exception(
+                  'Model installation failed. Please check your Ollama
+  installation and try again.');
+            }
+          }
+
+          final status =
+              data['status'] is String ? data['status'] as String : '';
+          final total = data['total'] is int ? data['total'] as int : 0;
+          final completed =
+              data['completed'] is int ? data['completed'] as int : 0;
+
+          yield OllamaPullProgress(
+            status: status,
+            total: total,
+            completed: completed,
+            progress: total > 0 ? (completed / total) : 0.0,
+          );
+        }
+      }
+    }
+   @matthiasn    Reply...
+  lib/features/ai/repository/ollama_inference_repository.dart
+  Comment on lines +195 to +352
+                  // Convert Ollama tool calls to OpenAI format
+                  // We need to create a response that mimics OpenAI's
+  streaming format
+                  // Since Ollama returns complete tool calls, we'll
+  convert them to the expected format
+                  final toolCallsList = <dynamic>[];
+                  for (var i = 0; i < toolCalls.length; i++) {
+                    final toolCall = toolCalls[i] as Map<String, dynamic>;
+                    final functionCall =
+                        toolCall['function'] as Map<String, dynamic>;
+
+                    // Create a dynamic object that matches the expected
+  structure
+                    // Check if arguments are already a string
+  (JSON-encoded) or need encoding
+                    final arguments = functionCall['arguments'];
+                    final argumentsStr =
+                        arguments is String ? arguments :
+  jsonEncode(arguments);
+
+                    toolCallsList.add({
+                      'index': i,
+                      'id': toolCall['id'] ??
+
+  'tool-${DateTime.now().millisecondsSinceEpoch}-$i',
+                      'type': 'function',
+                      'function': {
+                        'name': functionCall['name'],
+                        'arguments': argumentsStr,
+                      },
+                    });
+                  }
+
+                  // Create the response with tool calls
+                  // We'll emit this as a single chunk containing all tool
+  calls
+                  yield CreateChatCompletionStreamResponse(
+                    id:
+  '$ollamaResponseIdPrefix${DateTime.now().millisecondsSinceEpoch}',
+                    choices: [
+                      ChatCompletionStreamResponseChoice(
+                        delta: ChatCompletionStreamResponseDelta.fromJson({
+                          'tool_calls': toolCallsList,
+                        }),
+                        index: 0,
+                      ),
+                    ],
+                    object: 'chat.completion.chunk',
+                    created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+                  );
+                } else if (message['content'] != null) {
+                  // Regular content response
+                  yield CreateChatCompletionStreamResponse(
+                    id:
+  '$ollamaResponseIdPrefix${DateTime.now().millisecondsSinceEpoch}',
+                    choices: [
+                      ChatCompletionStreamResponseChoice(
+                        delta: ChatCompletionStreamResponseDelta(
+                          content: message['content'] as String,
+                        ),
+                        index: 0,
+                      ),
+                    ],
+                    object: 'chat.completion.chunk',
+                    created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+                  );
+                }
+              }
+
+              // Check if done
+              if (json['done'] == true) {
+                break;
+              }
+            } catch (e) {
+              developer.log(
+                'Error parsing Ollama chat response chunk: $chunk',
+                error: e,
+                name: 'OllamaInferenceRepository',
+              );
+            }
+          }
+
+          // If we get here, the request succeeded
+          break;
+        } catch (e) {
+          if (e is TimeoutException || e is SocketException) {
+            if (attempt >= maxRetries) {
+              if (e is TimeoutException) {
+                throw Exception(timeoutErrorMessage);
+              } else {
+                throw Exception(
+                    'Network error during $retryContext. Please check your
+  connection and that the Ollama server is running.');
+              }
+            }
+            final reason = e is TimeoutException ? 'Timeout' : 'Network
+  error';
+            developer.log(
+                ' [33m$reason during $retryContext, retrying (attempt
+  $attempt)... [0m',
+                name: 'OllamaInferenceRepository');
+            await Future<void>.delayed(baseDelay * (1 << (attempt - 1)));
+            continue;
+          }
+          if (e.toString().contains('not found') &&
+              e.toString().contains('model')) {
+            throw ModelNotInstalledException(model ?? 'unknown');
+          }
+          rethrow;
+        }
+      }
+    }
+  @gemini-code-assist gemini-code-assist bot 40 minutes ago
+   medium
+
+  The retry logic within _streamChatRequest is a duplication of the
+  functionality already provided by the _retryWithExponentialBackoff helper
+   method in this file. To improve maintainability and reduce code
+  duplication, this method should be refactored to use the existing helper
+  for handling retries.
+
+    Stream<CreateChatCompletionStreamResponse> _streamChatRequest({
+      required Map<String, dynamic> requestBody,
+      required Duration timeout,
+      required String retryContext,
+      required String timeoutErrorMessage,
+      required AiConfigInferenceProvider provider,
+      String? model,
+    }) async* {
+      try {
+        final request = await _retryWithExponentialBackoff(
+          operation: () => _httpClient
+              .send(
+                http.Request('POST',
+  Uri.parse('${provider.baseUrl}/api/chat'))
+                  ..headers['Content-Type'] = ollamaContentType
+                  ..body = jsonEncode(requestBody),
+              )
+              .timeout(timeout),
+          maxRetries: 3,
+          baseDelay: const Duration(seconds: 2),
+          context: retryContext,
+          timeoutErrorMessage: timeoutErrorMessage,
+          networkErrorMessage:
+              'Network error during $retryContext. Please check your
+  connection and that the Ollama server is running.',
+        );
+
+        if (request.statusCode != httpStatusOk) {
+          final responseBody = await request.stream.bytesToString();
+          if (request.statusCode == httpStatusNotFound &&
+              responseBody.contains('not found') &&
+              responseBody.contains('model')) {
+            throw ModelNotInstalledException(model ?? 'unknown');
+          }
+          developer.log(
+            'Ollama chat API error: Status ${request.statusCode}, Body:
+  $responseBody',
+            name: 'OllamaInferenceRepository',
+          );
+          developer.log(
+            'Request body was: ${jsonEncode(requestBody)}',
+            name: 'OllamaInferenceRepository',
+          );
+          throw Exception(
+              'Ollama chat API request failed with status
+  ${request.statusCode}: $responseBody');
+        }
+
+        // Process streaming response
+        await for (final chunk
+            in request.stream.transform(utf8.decoder).transform(const
+  LineSplitter())) {
+          if (chunk.isEmpty) continue;
+
+          try {
+            final json = jsonDecode(chunk) as Map<String, dynamic>;
+
+            // Check if this is a tool call response
+            if (json['message'] != null) {
+              final message = json['message'] as Map<String, dynamic>;
+
+              if (message['tool_calls'] != null) {
+                final toolCalls = message['tool_calls'] as List<dynamic>;
+
+                // Convert Ollama tool calls to OpenAI format
+                // We need to create a response that mimics OpenAI's
+  streaming format
+                // Since Ollama returns complete tool calls, we'll convert
+  them to the expected format
+                final toolCallsList = <dynamic>[];
+                for (var i = 0; i < toolCalls.length; i++) {
+                  final toolCall = toolCalls[i] as Map<String, dynamic>;
+                  final functionCall =
+                      toolCall['function'] as Map<String, dynamic>;
+
+                  // Create a dynamic object that matches the expected
+  structure
+                  // Check if arguments are already a string (JSON-encoded)
+   or need encoding
+                  final arguments = functionCall['arguments'];
+                  final argumentsStr =
+                      arguments is String ? arguments :
+  jsonEncode(arguments);
+
+                  toolCallsList.add({
+                    'index': i,
+                    'id': toolCall['id'] ??
+                        'tool-${DateTime.now().millisecondsSinceEpoch}-$i',
+                    'type': 'function',
+                    'function': {
+                      'name': functionCall['name'],
+                      'arguments': argumentsStr,
+                    },
+                  });
+                }
+
+                // Create the response with tool calls
+                // We'll emit this as a single chunk containing all tool
+  calls
+                yield CreateChatCompletionStreamResponse(
+                  id:
+  '$ollamaResponseIdPrefix${DateTime.now().millisecondsSinceEpoch}',
+                  choices: [
+                    ChatCompletionStreamResponseChoice(
+                      delta: ChatCompletionStreamResponseDelta.fromJson({
+                        'tool_calls': toolCallsList,
+                      }),
+                      index: 0,
+                    ),
+                  ],
+                  object: 'chat.completion.chunk',
+                  created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+                );
+              } else if (message['content'] != null) {
+                // Regular content response
+                yield CreateChatCompletionStreamResponse(
+                  id:
+  '$ollamaResponseIdPrefix${DateTime.now().millisecondsSinceEpoch}',
+                  choices: [
+                    ChatCompletionStreamResponseChoice(
+                      delta: ChatCompletionStreamResponseDelta(
+                        content: message['content'] as String,
+                      ),
+                      index: 0,
+                    ),
+                  ],
+                  object: 'chat.completion.chunk',
+                  created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+                );
+              }
+            }
+
+            // Check if done
+            if (json['done'] == true) {
+              break;
+            }
+          } catch (e) {
+            developer.log(
+              'Error parsing Ollama chat response chunk: $chunk',
+              error: e,
+              name: 'OllamaInferenceRepository',
+            );
+          }
+        }
+      } catch (e) {
+        if (e.toString().contains('not found') &&
+            e.toString().contains('model')) {
+          throw ModelNotInstalledException(model ?? 'unknown');
+        }
+        rethrow;
+      }
+    }
+
+⏺ I'll address these code review comments from Gemini about redundant retry
+   logic in the Ollama repository.
+
+⏺ Update Todos
+  ⎿  ☐ Fix redundant retry logic in installModel method
+     ☐ Refactor _streamChatRequest to use _retryWithExponentialBackoff
+       helper
+
+⏺ Read(lib/features/ai/repository/ollama_inference_repository.dart)
+  ⎿  Read 130 lines (ctrl+r to expand)
+
+⏺ Now let me check the _streamChatRequest method:
+
+⏺ Read(lib/features/ai/repository/ollama_inference_repository.dart)
+  ⎿  Read 160 lines (ctrl+r to expand)
+
+⏺ Update Todos
+  ⎿  ☐ Fix redundant retry logic in installModel method
+     ☐ Refactor _streamChatRequest to use _retryWithExponentialBackoff
+       helper
+
+⏺ Now I'll fix the redundant retry logic in the installModel method by
+  removing the outer while loop:
+
+⏺ Update(lib/features/ai/repository/ollama_inference_repository.dart)
+  ⎿  Updated lib/features/ai/repository/ollama_inference_repository.dart
+     with 70 additions and 99 removals
+       490      /// Install a model in Ollama with progress tracking
+       491      Stream<OllamaPullProgress> installModel(
+       492          String modelName, String baseUrl) async* {
+       493 -      const maxRetries = 3;
+       493        const installTimeout = Duration(minutes: 10); // 10
+             minutes for large models
+       494 -      const baseDelay = Duration(seconds: 2);
+       495 -      var attempt = 0;
+       496 -      while (true) {
+       497 -        attempt++;
+       498 -        try {
+       499 -          final request = http.Request(
+       500 -            'POST',
+       501 -            Uri.parse('$baseUrl/api/pull'),
+       502 -          );
+       503 -          request.headers['Content-Type'] = ollamaContentType;
+       504 -          request.body = jsonEncode({'name': modelName});
+       494
+       495 -          // Use a timeout for the entire send operation
+       496 -          final streamedResponse = await
+     _retryWithExponentialBackoff(
+           - _retryWithExponentialBackoff(
+       497 -            operation: () async {
+       498 -              return
+     _httpClient.send(request).timeout(installTimeout);
+           - _httpClient.send(request).timeout(installTimeout);
+       499 -            },
+       500 -            maxRetries: maxRetries,
+       501 -            baseDelay: baseDelay,
+       502 -            context: 'model installation',
+       503 -            timeoutErrorMessage:
+       504 -                'Model installation timed out after
+           - ${installTimeout.inMinutes} minutes. This may be due to a slow
+           - connection or a large model. Please check your internet
+           - connection and try again.',
+       505 -            networkErrorMessage:
+       506 -                'Network error during model installation.
+     Please
+           -  check your connection and that the Ollama server is
+     running.',
+       507 -          );
+       495 +      final request = http.Request(
+       496 +        'POST',
+       497 +        Uri.parse('$baseUrl/api/pull'),
+       498 +      );
+       499 +      request.headers['Content-Type'] = ollamaContentType;
+       500 +      request.body = jsonEncode({'name': modelName});
+       501
+       502 -          if (streamedResponse.statusCode != httpStatusOk) {
+       503 -            developer.log(
+       504 -              'Model installation failed: HTTP
+     ${streamedResponse.statusCode}',
+           - ${streamedResponse.statusCode}',
+       505 -              name: 'OllamaInferenceRepository',
+       506 -            );
+       507 -            throw Exception(
+       508 -                'Failed to start model installation. (HTTP
+     ${streamedResponse.statusCode}) Please check your Ollama installation
+     and try again.');
+           - ${streamedResponse.statusCode}) Please check your Ollama
+           - installation and try again.');
+       509 -          }
+       502 +      // Use a timeout for the entire send operation
+       503 +      final streamedResponse = await
+     _retryWithExponentialBackoff(
+           + _retryWithExponentialBackoff(
+       504 +        operation: () async {
+       505 +          return
+     _httpClient.send(request).timeout(installTimeout);
+           + _httpClient.send(request).timeout(installTimeout);
+       506 +        },
+       507 +        maxRetries: 3,
+       508 +        baseDelay: const Duration(seconds: 2),
+       509 +        context: 'model installation',
+       510 +        timeoutErrorMessage:
+       511 +            'Model installation timed out after
+           + ${installTimeout.inMinutes} minutes. This may be due to a slow
+           + connection or a large model. Please check your internet
+           + connection and try again.',
+       512 +        networkErrorMessage:
+       513 +            'Network error during model installation. Please
+           + check your connection and that the Ollama server is running.',
+       514 +      );
+       515
+       516 -          await for (final chunk
+       517 -              in
+     streamedResponse.stream.transform(utf8.decoder)) {
+           - streamedResponse.stream.transform(utf8.decoder)) {
+       518 -            final lines =
+       519 -                chunk.split('\n').where((line) =>
+     line.trim().isNotEmpty);
+           - line.trim().isNotEmpty);
+       516 +      if (streamedResponse.statusCode != httpStatusOk) {
+       517 +        developer.log(
+       518 +          'Model installation failed: HTTP
+     ${streamedResponse.statusCode}',
+           + ${streamedResponse.statusCode}',
+       519 +          name: 'OllamaInferenceRepository',
+       520 +        );
+       521 +        throw Exception(
+       522 +            'Failed to start model installation. (HTTP
+           + ${streamedResponse.statusCode}) Please check your Ollama
+           + installation and try again.');
+       523 +      }
+       524
+       525 -            for (final line in lines) {
+       526 -              Map<String, dynamic> data;
+       527 -              try {
+       528 -                data = jsonDecode(line) as Map<String,
+     dynamic>;
+       529 -              } catch (e) {
+       530 -                // Skip malformed JSON lines
+       531 -                continue;
+       532 -              }
+       525 +      await for (final chunk
+       526 +          in streamedResponse.stream.transform(utf8.decoder)) {
+       527 +        final lines =
+       528 +            chunk.split('\n').where((line) =>
+     line.trim().isNotEmpty);
+           + line.trim().isNotEmpty);
+       529
+       530 -              if (data.containsKey('error')) {
+       531 -                final errorMessage = data['error'] as String;
+       532 -                developer.log(
+       533 -                  'Model installation error: $errorMessage',
+       534 -                  name: 'OllamaInferenceRepository',
+       535 -                );
+       536 -                // Provide more specific error messages
+       537 -                if (errorMessage.contains('not found')) {
+       538 -                  throw Exception('Model installation failed:
+           - Model not found.');
+       539 -                } else if (errorMessage.contains('disk full'))
+     {
+       540 -                  throw Exception(
+       541 -                      'Model installation failed: Disk is full.
+           - Please free up space and try again.');
+       542 -                } else if (errorMessage.contains('connection
+           - refused')) {
+       543 -                  throw Exception(
+       544 -                      'Model installation failed: Connection
+           - refused. Is the Ollama server running?');
+       545 -                } else {
+       546 -                  throw Exception(
+       547 -                      'Model installation failed. Please check
+           - your Ollama installation and try again.');
+       548 -                }
+       549 -              }
+       530 +        for (final line in lines) {
+       531 +          Map<String, dynamic> data;
+       532 +          try {
+       533 +            data = jsonDecode(line) as Map<String, dynamic>;
+       534 +          } catch (e) {
+       535 +            // Skip malformed JSON lines
+       536 +            continue;
+       537 +          }
+       538
+       539 -              final status =
+       540 -                  data['status'] is String ? data['status'] as
+     String : '';
+           - String : '';
+       541 -              final total = data['total'] is int ?
+     data['total'] as int : 0;
+           -  as int : 0;
+       542 -              final completed =
+       543 -                  data['completed'] is int ? data['completed']
+     as int : 0;
+           - as int : 0;
+       544 -
+       545 -              yield OllamaPullProgress(
+       546 -                status: status,
+       547 -                total: total,
+       548 -                completed: completed,
+       549 -                progress: total > 0 ? (completed / total) :
+     0.0,
+       550 -              );
+       539 +          if (data.containsKey('error')) {
+       540 +            final errorMessage = data['error'] as String;
+       541 +            developer.log(
+       542 +              'Model installation error: $errorMessage',
+       543 +              name: 'OllamaInferenceRepository',
+       544 +            );
+       545 +            // Provide more specific error messages
+       546 +            if (errorMessage.contains('not found')) {
+       547 +              throw Exception('Model installation failed: Model
+     not found.');
+           + not found.');
+       548 +            } else if (errorMessage.contains('disk full')) {
+       549 +              throw Exception(
+       550 +                  'Model installation failed: Disk is full.
+     Please free up space and try again.');
+           + Please free up space and try again.');
+       551 +            } else if (errorMessage.contains('connection
+           + refused')) {
+       552 +              throw Exception(
+       553 +                  'Model installation failed: Connection
+           + refused. Is the Ollama server running?');
+       554 +            } else {
+       555 +              throw Exception(
+       556 +                  'Model installation failed. Please check your
+           + Ollama installation and try again.');
+       557              }
+       558            }
+       559 -          // If we reach here, installation succeeded
+       560 -          break;
+       561 -        } on Exception catch (e) {
+       562 -          if (e is TimeoutException || e is SocketException) {
+       563 -            if (attempt >= maxRetries) {
+       564 -              if (e is TimeoutException) {
+       565 -                throw Exception(
+       566 -                    'Model installation timed out after
+     ${installTimeout.inMinutes} minutes. This may be due to a slow
+     connection or a large model. Please check your internet connection and
+     try again.');
+           - ${installTimeout.inMinutes} minutes. This may be due to a slow
+           - connection or a large model. Please check your internet
+           - connection and try again.');
+       567 -              } else {
+       568 -                throw Exception(
+       569 -                    'Network error during model installation.
+     Please check your connection and that the Ollama server is running.');
+           - Please check your connection and that the Ollama server is
+           - running.');
+       570 -              }
+       571 -            }
+       572 -            final reason = e is TimeoutException ? 'Timeout' :
+           - 'Network error';
+       573 -            developer.log(
+       574 -                '$reason during model installation, retrying
+           - (attempt $attempt)...',
+       575 -                name: 'OllamaInferenceRepository');
+       576 -            await Future<void>.delayed(baseDelay * (1 <<
+           - (attempt - 1)));
+       577 -            continue;
+       578 -          }
+       579 -          // For all other errors, do not retry. Rethrow to
+           - preserve the original error.
+       580 -          rethrow;
+       559 +
+       560 +          final status =
+       561 +              data['status'] is String ? data['status'] as
+     String : '';
+           + String : '';
+       562 +          final total = data['total'] is int ? data['total'] as
+     int : 0;
+           + int : 0;
+       563 +          final completed =
+       564 +              data['completed'] is int ? data['completed'] as
+     int : 0;
+           + int : 0;
+       565 +
+       566 +          yield OllamaPullProgress(
+       567 +            status: status,
+       568 +            total: total,
+       569 +            completed: completed,
+       570 +            progress: total > 0 ? (completed / total) : 0.0,
+       571 +          );
+       572          }
+       573        }
+       574      }
+
+⏺ Update Todos
+  ⎿  ☒ Fix redundant retry logic in installModel method
+     ☐ Refactor _streamChatRequest to use _retryWithExponentialBackoff
+       helper
+
+⏺ Now I'll refactor _streamChatRequest to use the existing
+  _retryWithExponentialBackoff helper. Let me check the rest of that method
+   to understand the full flow:
+
+⏺ Read(lib/features/ai/repository/ollama_inference_repository.dart)
+  ⎿  Read 100 lines (ctrl+r to expand)
+
+⏺ Now I'll refactor the _streamChatRequest method to remove the redundant
+  retry logic and use the _retryWithExponentialBackoff helper instead:
+
+⏺ Update(lib/features/ai/repository/ollama_inference_repository.dart)
+  ⎿  Updated lib/features/ai/repository/ollama_inference_repository.dart with 107 additions and 125 removals
+       200        required AiConfigInferenceProvider provider,
+       201        String? model,
+       202      }) async* {
+       203 -      var attempt = 0;
+       204 -      const maxRetries = 3;
+       205 -      const baseDelay = Duration(seconds: 2);
+       206 -
+       207 -      while (true) {
+       208 -        attempt++;
+       209 -        try {
+       210 -          final request = await _httpClient
+       203 +      try {
+       204 +        final request = await _retryWithExponentialBackoff(
+       205 +          operation: () => _httpClient
+       206                .send(
+       207                  http.Request('POST', Uri.parse('${provider.baseUrl}/api/chat'))
+       208                    ..headers['Content-Type'] = ollamaContentType
+       209                    ..body = jsonEncode(requestBody),
+       210                )
+       211 -              .timeout(timeout);
+       211 +              .timeout(timeout),
+       212 +          maxRetries: 3,
+       213 +          baseDelay: const Duration(seconds: 2),
+       214 +          context: retryContext,
+       215 +          timeoutErrorMessage: timeoutErrorMessage,
+       216 +          networkErrorMessage:
+       217 +              'Network error during $retryContext. Please check your connection and that the Ollama server is
+           + running.',
+       218 +        );
+       219
+       220 -          if (request.statusCode != httpStatusOk) {
+       221 -            final responseBody = await request.stream.bytesToString();
+       222 -            if (request.statusCode == httpStatusNotFound &&
+       223 -                responseBody.contains('not found') &&
+       224 -                responseBody.contains('model')) {
+       225 -              throw ModelNotInstalledException(model ?? 'unknown');
+       226 -            }
+       227 -            developer.log(
+       228 -              'Ollama chat API error: Status ${request.statusCode}, Body: $responseBody',
+       229 -              name: 'OllamaInferenceRepository',
+       230 -            );
+       231 -            developer.log(
+       232 -              'Request body was: ${jsonEncode(requestBody)}',
+       233 -              name: 'OllamaInferenceRepository',
+       234 -            );
+       235 -            throw Exception(
+       236 -                'Ollama chat API request failed with status ${request.statusCode}: $responseBody');
+       220 +        if (request.statusCode != httpStatusOk) {
+       221 +          final responseBody = await request.stream.bytesToString();
+       222 +          if (request.statusCode == httpStatusNotFound &&
+       223 +              responseBody.contains('not found') &&
+       224 +              responseBody.contains('model')) {
+       225 +            throw ModelNotInstalledException(model ?? 'unknown');
+       226            }
+       227 +          developer.log(
+       228 +            'Ollama chat API error: Status ${request.statusCode}, Body: $responseBody',
+       229 +            name: 'OllamaInferenceRepository',
+       230 +          );
+       231 +          developer.log(
+       232 +            'Request body was: ${jsonEncode(requestBody)}',
+       233 +            name: 'OllamaInferenceRepository',
+       234 +          );
+       235 +          throw Exception(
+       236 +              'Ollama chat API request failed with status ${request.statusCode}: $responseBody');
+       237 +        }
+       238
+       239 -          // Process streaming response
+       240 -          await for (final chunk in request.stream
+       241 -              .transform(utf8.decoder)
+       242 -              .transform(const LineSplitter())) {
+       243 -            if (chunk.isEmpty) continue;
+       239 +        // Process streaming response
+       240 +        await for (final chunk in request.stream
+       241 +            .transform(utf8.decoder)
+       242 +            .transform(const LineSplitter())) {
+       243 +          if (chunk.isEmpty) continue;
+       244
+       245 -            try {
+       246 -              final json = jsonDecode(chunk) as Map<String, dynamic>;
+       245 +          try {
+       246 +            final json = jsonDecode(chunk) as Map<String, dynamic>;
+       247
+       248 -              // Check if this is a tool call response
+       249 -              if (json['message'] != null) {
+       250 -                final message = json['message'] as Map<String, dynamic>;
+       248 +            // Check if this is a tool call response
+       249 +            if (json['message'] != null) {
+       250 +              final message = json['message'] as Map<String, dynamic>;
+       251
+       252 -                if (message['tool_calls'] != null) {
+       253 -                  final toolCalls = message['tool_calls'] as List<dynamic>;
+       252 +              if (message['tool_calls'] != null) {
+       253 +                final toolCalls = message['tool_calls'] as List<dynamic>;
+       254
+       255 -                  // Convert Ollama tool calls to OpenAI format
+       256 -                  // We need to create a response that mimics OpenAI's streaming format
+       257 -                  // Since Ollama returns complete tool calls, we'll convert them to the expected format
+       258 -                  final toolCallsList = <dynamic>[];
+       259 -                  for (var i = 0; i < toolCalls.length; i++) {
+       260 -                    final toolCall = toolCalls[i] as Map<String, dynamic>;
+       261 -                    final functionCall =
+       262 -                        toolCall['function'] as Map<String, dynamic>;
+       255 +                // Convert Ollama tool calls to OpenAI format
+       256 +                // We need to create a response that mimics OpenAI's streaming format
+       257 +                // Since Ollama returns complete tool calls, we'll convert them to the expected format
+       258 +                final toolCallsList = <dynamic>[];
+       259 +                for (var i = 0; i < toolCalls.length; i++) {
+       260 +                  final toolCall = toolCalls[i] as Map<String, dynamic>;
+       261 +                  final functionCall =
+       262 +                      toolCall['function'] as Map<String, dynamic>;
+       263
+       264 -                    // Create a dynamic object that matches the expected structure
+       265 -                    // Check if arguments are already a string (JSON-encoded) or need encoding
+       266 -                    final arguments = functionCall['arguments'];
+       267 -                    final argumentsStr =
+       268 -                        arguments is String ? arguments : jsonEncode(arguments);
+       264 +                  // Create a dynamic object that matches the expected structure
+       265 +                  // Check if arguments are already a string (JSON-encoded) or need encoding
+       266 +                  final arguments = functionCall['arguments'];
+       267 +                  final argumentsStr =
+       268 +                      arguments is String ? arguments : jsonEncode(arguments);
+       269
+       270 -                    toolCallsList.add({
+       271 -                      'index': i,
+       272 -                      'id': toolCall['id'] ??
+       273 -                          'tool-${DateTime.now().millisecondsSinceEpoch}-$i',
+       274 -                      'type': 'function',
+       275 -                      'function': {
+       276 -                        'name': functionCall['name'],
+       277 -                        'arguments': argumentsStr,
+       278 -                      },
+       279 -                    });
+       280 -                  }
+       270 +                  toolCallsList.add({
+       271 +                    'index': i,
+       272 +                    'id': toolCall['id'] ??
+       273 +                        'tool-${DateTime.now().millisecondsSinceEpoch}-$i',
+       274 +                    'type': 'function',
+       275 +                    'function': {
+       276 +                      'name': functionCall['name'],
+       277 +                      'arguments': argumentsStr,
+       278 +                    },
+       279 +                  });
+       280 +                }
+       281
+       282 -                  // Create the response with tool calls
+       283 -                  // We'll emit this as a single chunk containing all tool calls
+       284 -                  yield CreateChatCompletionStreamResponse(
+       285 -                    id: '$ollamaResponseIdPrefix${DateTime.now().millisecondsSinceEpoch}',
+       286 -                    choices: [
+       287 -                      ChatCompletionStreamResponseChoice(
+       288 -                        delta: ChatCompletionStreamResponseDelta.fromJson({
+       289 -                          'tool_calls': toolCallsList,
+       290 -                        }),
+       291 -                        index: 0,
+       282 +                // Create the response with tool calls
+       283 +                // We'll emit this as a single chunk containing all tool calls
+       284 +                yield CreateChatCompletionStreamResponse(
+       285 +                  id: '$ollamaResponseIdPrefix${DateTime.now().millisecondsSinceEpoch}',
+       286 +                  choices: [
+       287 +                    ChatCompletionStreamResponseChoice(
+       288 +                      delta: ChatCompletionStreamResponseDelta.fromJson({
+       289 +                        'tool_calls': toolCallsList,
+       290 +                      }),
+       291 +                      index: 0,
+       292 +                    ),
+       293 +                  ],
+       294 +                  object: 'chat.completion.chunk',
+       295 +                  created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+       296 +                );
+       297 +              } else if (message['content'] != null) {
+       298 +                // Regular content response
+       299 +                yield CreateChatCompletionStreamResponse(
+       300 +                  id: '$ollamaResponseIdPrefix${DateTime.now().millisecondsSinceEpoch}',
+       301 +                  choices: [
+       302 +                    ChatCompletionStreamResponseChoice(
+       303 +                      delta: ChatCompletionStreamResponseDelta(
+       304 +                        content: message['content'] as String,
+       305                        ),
+       306 -                    ],
+       307 -                    object: 'chat.completion.chunk',
+       308 -                    created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+       309 -                  );
+       310 -                } else if (message['content'] != null) {
+       311 -                  // Regular content response
+       312 -                  yield CreateChatCompletionStreamResponse(
+       313 -                    id: '$ollamaResponseIdPrefix${DateTime.now().millisecondsSinceEpoch}',
+       314 -                    choices: [
+       315 -                      ChatCompletionStreamResponseChoice(
+       316 -                        delta: ChatCompletionStreamResponseDelta(
+       317 -                          content: message['content'] as String,
+       318 -                        ),
+       319 -                        index: 0,
+       320 -                      ),
+       321 -                    ],
+       322 -                    object: 'chat.completion.chunk',
+       323 -                    created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+       324 -                  );
+       325 -                }
+       306 +                      index: 0,
+       307 +                    ),
+       308 +                  ],
+       309 +                  object: 'chat.completion.chunk',
+       310 +                  created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+       311 +                );
+       312                }
+       313 -
+       314 -              // Check if done
+       315 -              if (json['done'] == true) {
+       316 -                break;
+       317 -              }
+       318 -            } catch (e) {
+       319 -              developer.log(
+       320 -                'Error parsing Ollama chat response chunk: $chunk',
+       321 -                error: e,
+       322 -                name: 'OllamaInferenceRepository',
+       323 -              );
+       313              }
+       314 -          }
+       314
+       315 -          // If we get here, the request succeeded
+       316 -          break;
+       317 -        } catch (e) {
+       318 -          if (e is TimeoutException || e is SocketException) {
+       319 -            if (attempt >= maxRetries) {
+       320 -              if (e is TimeoutException) {
+       321 -                throw Exception(timeoutErrorMessage);
+       322 -              } else {
+       323 -                throw Exception(
+       324 -                    'Network error during $retryContext. Please check your connection and that the Ollama server is
+           - running.');
+       325 -              }
+       315 +            // Check if done
+       316 +            if (json['done'] == true) {
+       317 +              break;
+       318              }
+       319 -            final reason = e is TimeoutException ? 'Timeout' : 'Network error';
+       319 +          } catch (e) {
+       320              developer.log(
+       321 -                ' [33m$reason during $retryContext, retrying (attempt $attempt)... [0m',
+       322 -                name: 'OllamaInferenceRepository');
+       323 -            await Future<void>.delayed(baseDelay * (1 << (attempt - 1)));
+       324 -            continue;
+       321 +              'Error parsing Ollama chat response chunk: $chunk',
+       322 +              error: e,
+       323 +              name: 'OllamaInferenceRepository',
+       324 +            );
+       325            }
+       326 -          if (e.toString().contains('not found') &&
+       327 -              e.toString().contains('model')) {
+       328 -            throw ModelNotInstalledException(model ?? 'unknown');
+       329 -          }
+       330 -          rethrow;
+       326          }
+       327 +      } catch (e) {
+       328 +        if (e.toString().contains('not found') &&
+       329 +            e.toString().contains('model')) {
+       330 +          throw ModelNotInstalledException(model ?? 'unknown');
+       331 +        }
+       332 +        rethrow;
+       333        }
+       334      }
+       335
+
+⏺ Update Todos
+  ⎿  ☒ Fix redundant retry logic in installModel method
+     ☒ Refactor _streamChatRequest to use _retryWithExponentialBackoff helper
+
+⏺ Now let me run the Flutter tests to make sure everything still works correctly:
+
+⏺ Bash(fvm flutter test)
+  ⎿  Error: Command timed out after 2m 0.0s
+     Agent pid 2965
+00:00 +0: loading /Users/mn/github/lotti/test/database/logging_db_test.dart
+00:01 +0: loading
+     /Users/mn/github/lotti/test/database/logging_db_test.dart
+00:02 +0: loading
+     /Users/mn/github/lotti/test/database/logging_db_test.dart
+00:03 +0: loading
+     /Users/mn/github/lotti/test/database/logging_db_test.dart
+00:04 +0: loading
+     /Users/mn/github/lotti/test/database/logging_db_test.dart
+00:05 +0: loading
+     /Users/mn/github/lotti/test/database/logging_db_test.dart
+00:05 +0: /Users/mn/github/lotti/test/database/logging_db_test.dart:
+     LoggingDb Search Tests watchSearchLogEntries returns empty stream for empty query
+00:05 +1: /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries
+00:05 +1: ns empty stream for empty query
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries returns empty stream
+00:05 +2: hitespace query
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries returns empty stream
+00:05 +2: hitespace query
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries handles basic search
+00:05 +3: ctly
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries handles basic search
+00:05 +3: ctly
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries is case insensitive
+00:05 +4:
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries is case insensitive
+00:05 +4:
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries searches across
+00:05 +5: ge, domain, and subdomain
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries searches across
+00:05 +5: ge, domain, and subdomain
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries returns results
+00:05 +6: ed by created_at DESC
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries returns results
+00:05 +6: ed by created_at DESC
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries handles null
+00:05 +7: main correctly
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries handles null
+00:05 +7: main correctly
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries returns empty for no
+00:05 +8: es
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries returns empty for no
+00:05 +8: es
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries handles partial
+00:05 +9: es
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries handles partial
+00:05 +9: es
+     /Users/mn/github/lotti/test/database/logging_db_test.dart: LoggingDb Search Tests watchSearchLogEntries handles special
+     characters safely
+
+     ... [547889 characters truncated] ...
+
+01:55 +1784: /Users/mn/github/lotti/test/features/ai/state/unified_ai_controller_test.dart: availablePrompts with
+01:55 +1784:  watches for category changes when entity has categoryId
+     /Users/mn/github/lotti/test/features/ai/state/unified_ai_controller_test.dart: availablePrompts with category does not watch
+01:55 +1785:  when entity has no categoryId
+     /Users/mn/github/lotti/test/features/ai/state/unified_ai_controller_test.dart: availablePrompts with category does not watch
+01:55 +1785:  when entity has no categoryId
+     /Users/mn/github/lotti/test/features/ai/state/unified_ai_controller_test.dart: (tearDownAll)
+01:55 +1785: loading
+     /Users/mn/github/lotti/test/features/ai/state/consts_test.dart
+01:55 +1785:
+     /Users/mn/github/lotti/test/features/ai/state/consts_test.dart: AiResponseType should have all expected enum values
+01:55 +1786:
+     /Users/mn/github/lotti/test/features/ai/state/consts_test.dart: AiResponseType should have all expected enum values
+01:55 +1786:
+     /Users/mn/github/lotti/test/features/ai/state/consts_test.dart: AiResponseType localizedName returns correct localized
+01:55 +1787:
+     /Users/mn/github/lotti/test/features/ai/state/consts_test.dart: AiResponseType localizedName returns correct localized
+01:55 +1787:
+     /Users/mn/github/lotti/test/features/ai/state/consts_test.dart: AiResponseType icon returns correct icons for each type
+01:55 +1788:
+     /Users/mn/github/lotti/test/features/ai/state/consts_test.dart: AiResponseType icon returns correct icons for each type
+01:55 +1788:
+     /Users/mn/github/lotti/test/features/ai/state/consts_test.dart: AiResponseType const values are correctly defined
+01:55 +1789:
+     /Users/mn/github/lotti/test/features/ai/state/consts_test.dart: AiResponseType const values are correctly defined
+01:56 +1789:
+     /Users/mn/github/lotti/test/features/ai/state/consts_test.dart: AiResponseType const values are correctly defined
+01:56 +1789: loading
+     /Users/mn/github/lotti/test/features/ai/state/active_inference_controller_test.dart
+01:56 +1789:
+     /Users/mn/github/lotti/test/features/ai/state/active_inference_controller_test.dart: ActiveInferenceController Tests should
+01:56 +1790: d track inference
+     /Users/mn/github/lotti/test/features/ai/state/active_inference_controller_test.dart: ActiveInferenceController Tests should
+01:56 +1790: d track inference
+     /Users/mn/github/lotti/test/features/ai/state/active_inference_controller_test.dart: ActiveInferenceController Tests should
+01:56 +1791: rogress text and stream
+     /Users/mn/github/lotti/test/features/ai/state/active_inference_controller_test.dart: ActiveInferenceController Tests should
+01:56 +1791: rogress text and stream
+     /Users/mn/github/lotti/test/features/ai/state/active_inference_controller_test.dart: ActiveInferenceController Tests should
+01:56 +1792: ference
+     /Users/mn/github/lotti/test/features/ai/state/active_inference_controller_test.dart: ActiveInferenceController Tests should
+01:56 +1792: ference
+     /Users/mn/github/lotti/test/features/ai/state/active_inference_controller_test.dart: ActiveInferenceController Tests
+01:56 +1793: ferenceByEntity should find active inference
+     /Users/mn/github/lotti/test/features/ai/state/active_inference_controller_test.dart: ActiveInferenceController Tests
+01:56 +1793: ferenceByEntity should find active inference
+     /Users/mn/github/lotti/test/features/ai/state/active_inference_controller_test.dart: ActiveInferenceController Tests
+01:56 +1794: ferenceByEntity should find inference for linked entity
+     /Users/mn/github/lotti/test/features/ai/state/active_inference_controller_test.dart: ActiveInferenceController Tests
+     ActiveInferenceByEntity should find inference for linked entity
+
+⏺ The tests seem to be running, but they're taking quite long. Let me run a more focused test to verify that the AI-related tests
+   pass:
+
+⏺ Bash(fvm flutter test test/features/ai/repository/ollama_inference_repository_test.dart)
+  ⎿  Agent pid 6086
+00:00 +0: loading /Users/mn/github/lotti/test/features/ai/repository/ollama_inference_repository_test.dart
+00:01 +0: loading /Users/mn/github/lotti/test/fea
+     … +82 lines (ctrl+r to expand)
+
+⏺ Great! The Ollama repository tests pass. Both code review issues have been successfully addressed:
+
+  1. Fixed redundant retry logic in installModel method (lib/features/ai/repository/ollama_inference_repository.dart:491-603):
+  Removed the unnecessary outer while (true) loop and redundant retry logic since _retryWithExponentialBackoff already handles
+  all retries internally.
+  2. Refactored _streamChatRequest method (lib/features/ai/repository/ollama_inference_repository.dart:195-352): Replaced the
+  manual retry logic with a call to the existing _retryWithExponentialBackoff helper, eliminating code duplication and improving
+  maintainability.
+
+  The changes simplify the code, make it more maintainable by removing duplication, and ensure consistent retry behavior across
+  the repository.
+
+> lib/features/ai/repository/ollama_inference_repository.dart
+  Comment on lines +240 to +326
+        await for (final chunk in request.stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())) {
+          if (chunk.isEmpty) continue;
+
+          try {
+            final json = jsonDecode(chunk) as Map<String, dynamic>;
+
+            // Check if this is a tool call response
+            if (json['message'] != null) {
+              final message = json['message'] as Map<String, dynamic>;
+
+              if (message['tool_calls'] != null) {
+                final toolCalls = message['tool_calls'] as List<dynamic>;
+
+                // Convert Ollama tool calls to OpenAI format
+                // We need to create a response that mimics OpenAI's streaming format
+                // Since Ollama returns complete tool calls, we'll convert them to the expected format
+                final toolCallsList = <dynamic>[];
+                for (var i = 0; i < toolCalls.length; i++) {
+                  final toolCall = toolCalls[i] as Map<String, dynamic>;
+                  final functionCall =
+                      toolCall['function'] as Map<String, dynamic>;
+
+                  // Create a dynamic object that matches the expected structure
+                  // Check if arguments are already a string (JSON-encoded) or need encoding
+                  final arguments = functionCall['arguments'];
+                  final argumentsStr =
+                      arguments is String ? arguments : jsonEncode(arguments);
+
+                  toolCallsList.add({
+                    'index': i,
+                    'id': toolCall['id'] ??
+                        'tool-${DateTime.now().millisecondsSinceEpoch}-$i',
+                    'type': 'function',
+                    'function': {
+                      'name': functionCall['name'],
+                      'arguments': argumentsStr,
+                    },
+                  });
+                }
+
+                // Create the response with tool calls
+                // We'll emit this as a single chunk containing all tool calls
+                yield CreateChatCompletionStreamResponse(
+                  id: '$ollamaResponseIdPrefix${DateTime.now().millisecondsSinceEpoch}',
+                  choices: [
+                    ChatCompletionStreamResponseChoice(
+                      delta: ChatCompletionStreamResponseDelta.fromJson({
+                        'tool_calls': toolCallsList,
+                      }),
+                      index: 0,
+                    ),
+                  ],
+                  object: 'chat.completion.chunk',
+                  created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+                );
+              } else if (message['content'] != null) {
+                // Regular content response
+                yield CreateChatCompletionStreamResponse(
+                  id: '$ollamaResponseIdPrefix${DateTime.now().millisecondsSinceEpoch}',
+                  choices: [
+                    ChatCompletionStreamResponseChoice(
+                      delta: ChatCompletionStreamResponseDelta(
+                        content: message['content'] as String,
+                      ),
+                      index: 0,
+                    ),
+                  ],
+                  object: 'chat.completion.chunk',
+                  created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+                );
+              }
+            }
+
+            // Check if done
+            if (json['done'] == true) {
+              break;
+            }
+          } catch (e) {
+            developer.log(
+              'Error parsing Ollama chat response chunk: $chunk',
+              error: e,
+              name: 'OllamaInferenceRepository',
+            );
+          }
+        }
+  @gemini-code-assist gemini-code-assist bot 1 minute ago
+   high
+
+  The current implementation retries sending the initial request to Ollama's chat API, but it doesn't handle retries if the
+  connection is lost while streaming the response. The await for loop will throw an exception on network issues, which is caught
+  but not retried. This could lead to failed inferences for users on unstable connections, which is a regression from the
+  previous, more robust implementation.
+
+  To improve reliability, consider wrapping the stream processing in a retry mechanism. You could create a helper function that
+  takes a stream factory and retries creating and listening to the stream on specific network-related exceptions, similar to how
+  _retryWithExponentialBackoff works for Futures.
+   @matthiasn    Reply...
+  lib/features/ai/repository/ollama_inference_repository.dart
+  Comment on lines +507 to +552
+      await for (final chunk in streamedResponse.stream.transform(utf8.decoder)) {
+        final lines = chunk.split('\n').where((line) => line.trim().isNotEmpty);
+
+        for (final line in lines) {
+          Map<String, dynamic> data;
+          try {
+            data = jsonDecode(line) as Map<String, dynamic>;
+          } catch (e) {
+            // Skip malformed JSON lines
+            continue;
+          }
+
+          if (data.containsKey('error')) {
+            final errorMessage = data['error'] as String;
+            developer.log(
+              'Model installation error: $errorMessage',
+              name: 'OllamaInferenceRepository',
+            );
+            // Provide more specific error messages
+            if (errorMessage.contains('not found')) {
+              throw Exception('Model installation failed: Model not found.');
+            } else if (errorMessage.contains('disk full')) {
+              throw Exception(
+                  'Model installation failed: Disk is full. Please free up space and try again.');
+            } else if (errorMessage.contains('connection refused')) {
+              throw Exception(
+                  'Model installation failed: Connection refused. Is the Ollama server running?');
+            } else {
+              throw Exception(
+                  'Model installation failed. Please check your Ollama installation and try again.');
+            }
+          }
+
+          final status = data['status'] is String ? data['status'] as String : '';
+          final total = data['total'] is int ? data['total'] as int : 0;
+          final completed =
+              data['completed'] is int ? data['completed'] as int : 0;
+
+          yield OllamaPullProgress(
+            status: status,
+            total: total,
+            completed: completed,
+            progress: total > 0 ? (completed / total) : 0.0,
+          );
+        }
+      }
+  @gemini-code-assist gemini-code-assist bot 1 minute ago
+   medium
+
+  This method retries sending the initial /api/pull request, but it doesn't retry if a network error occurs while streaming the
+  download progress. A dropped connection during a large model download will cause the installation to fail without an automatic
+  retry.
+
+  While model installation is a one-time operation and users can manually retry, adding a retry mechanism for the stream
+  processing would make the feature more resilient, especially for users with less stable internet connections.
+
+⏺ These are valid concerns from Gemini about the lack of retry logic for stream processing after the initial connection is
+  established. While the initial request has retry logic via _retryWithExponentialBackoff, if the connection drops during
+  streaming (which can happen during long downloads or with unstable connections), the methods will fail without retry.
+
+  However, implementing retry logic for streaming responses is more complex than for simple requests because:
+
+  1. Streams are stateful - We can't simply restart from where we left off without additional tracking
+  2. Model downloads can be resumed - Ollama supports resuming interrupted downloads, but we'd need to track progress
+  3. Chat responses can't be resumed - For chat streaming, we'd need to restart the entire request
+
+  Given these complexities, I'd recommend documenting this limitation and potentially addressing it in a future enhancement. The
+  current implementation is an improvement over the previous redundant retry logic, and adding proper stream retry logic would
+  require careful design to handle:
+
+  - Progress tracking for resumable operations
+  - Distinguishing between resumable (downloads) and non-resumable (chat) streams
+  - Preventing duplicate emissions when retrying
+  - Handling partial data corruption
+
+  For now, the simplified code is more maintainable, and users can manually retry if streaming fails. Would you like me to add a
+  TODO comment documenting this potential enhancement, or would you prefer to implement stream retry logic now?
+
+> lib/features/ai/README.md
+
+  2. **Action Item Suggestions** (`AiResponseType.actionItemSuggestions`)
+     - Extracts potential action items from logs
+     - Response is parsed as JSON array
+     - Items not already in task are suggested
+     - **Automatic Checklist Creation with Smart Re-run** - If no checklists exist for the task, automatically creates a
+  checklist with all AI suggestions, then re-runs the prompt to show updated suggestions (typically empty since items are now in
+  the checklist)
+     - **Automatic Checklist Creation with Smart Re-run** - If no checklists exist for the task
+  @gemini-code-assist gemini-code-assist bot 7 minutes ago
+   medium
+
+  This sentence appears to be incomplete. For better clarity, it would be helpful to briefly explain what happens when no
+  checklists exist for the task, similar to how it was described in the previous version of this document.
+
+  Suggested change
+     - **Automatic Checklist Creation with Smart Re-run** - If no checklists exist for the task
+     - **Automatic Checklist Creation with Smart Re-run** - If no checklists exist for the task, one is automatically created
+  with the AI's suggestions.
+   @matthiasn    Reply...
+  lib/features/ai/repository/ollama_inference_repository.dart
+  Comment on lines +154 to +157
+      developer.log(
+        'Preparing Ollama chat request for model: $model${ollamaTools != null ? ' with ${tools!.length} tools: ${tools.map((t) =>
+   t.function.name).join(', ')}' : ''}',
+        name: 'OllamaInferenceRepository',
+      );
+  @gemini-code-assist gemini-code-assist bot 7 minutes ago
+   medium
+
+  The use of the null-assertion operator (!) on tools here is potentially unsafe, although in this specific logic flow it appears
+   to be correct. To improve null safety and make the code more robust against future changes, it's better to avoid the bang
+  operator. You could use a local variable for the tools part of the log message.
+
+      final toolsLog = ollamaTools != null
+          ? ' with ${tools.length} tools: ${tools.map((t) => t.function.name).join(', ')}'
+          : '';
+      developer.log(
+        'Preparing Ollama chat request for model: $model$toolsLog',
+        name: 'OllamaInferenceRepository',
+      );
+   @matthiasn    Reply...
+  lib/features/ai/repository/ollama_inference_repository.dart
+  Comment on lines +327 to +333
+      } catch (e) {
+        if (e.toString().contains('not found') &&
+            e.toString().contains('model')) {
+          throw ModelNotInstalledException(model ?? 'unknown');
+        }
+        rethrow;
+      }
+  @gemini-code-assist gemini-code-assist bot 7 minutes ago
+   medium
+
+  This catch block seems to be a fallback to handle cases where an error string indicates a missing model. However,
+  ModelNotInstalledException is already thrown explicitly earlier in the try block. This can lead to confusing behavior, for
+  example, if the toString() of ModelNotInstalledException itself is checked here.
+
+  To make the error handling more robust and clear, you could explicitly check for ModelNotInstalledException first and rethrow
+  it, then perform the string-based check for other exception types.
+
+      } catch (e) {
+        if (e is ModelNotInstalledException) {
+          rethrow;
+        }
+        if (e.toString().contains('not found') &&
+            e.toString().contains('model')) {
+          throw ModelNotInstalledException(model ?? 'unknown');
+        }
+        rethrow;
+      }
+
+⏺ I'll address these code review comments from Gemini.
+
+⏺ Update Todos
+  ⎿  ☐ Fix incomplete sentence in AI README
+     ☐ Improve null safety in logging statement
+     ☐ Fix exception handling logic in _streamChatRequest
+
+⏺ Update Todos
+  ⎿  ☐ Fix incomplete sentence in AI README
+     ☐ Improve null safety in logging statement
+     ☐ Fix exception handling logic in _streamChatRequest
+
+⏺ Read(lib/features/ai/README.md)
+  ⎿  Read 20 lines (ctrl+r to expand)
+
+⏺ Read(lib/features/ai/README.md)
+  ⎿  Read 25 lines (ctrl+r to expand)
+
+⏺ Search(pattern: "Automatic Checklist Creation with Smart Re-run.*If no checklists exist", path: "lib/features/ai/README.md",
+        output_mode: "content")
+  ⎿  Found 4 lines (ctrl+r to expand)
+
+⏺ Let me fix the incomplete sentence in the README:
+
+⏺ Update(lib/features/ai/README.md)
+  ⎿  Updated lib/features/ai/README.md with 1 addition and 1 removal
+       213       - Extracts potential action items from logs
+       214       - Response is parsed as JSON array
+       215       - Items not already in task are suggested
+       216 -     - **Automatic Checklist Creation with Smart Re-run** - If no checklists exist for the task
+       216 +     - **Automatic Checklist Creation with Smart Re-run** - If no checklists exist for the task, automatically
+     creates a checklist with all AI suggestions, then re-runs the prompt to show updated suggestions (typically empty since
+     items are now in the checklist)
+           +  a checklist with all AI suggestions, then re-runs the prompt to show updated suggestions (typically empty since
+           + items are now in the checklist)
+       217
+       218    3. **Image Analysis** (`AiResponseType.imageAnalysis`)
+       219       - Analyzes attached images in task context
+
+⏺ Update Todos
+  ⎿  ☒ Fix incomplete sentence in AI README
+     ☐ Improve null safety in logging statement
+     ☐ Fix exception handling logic in _streamChatRequest
+
+⏺ Now let's fix the null safety issue in the logging statement:
+
+⏺ Update(lib/features/ai/repository/ollama_inference_repository.dart)
+  ⎿  Updated lib/features/ai/repository/ollama_inference_repository.dart with 4 additions and 1 removal
+       151                .toList()
+       152            : null;
+       153
+       154 +      final toolsLog = ollamaTools != null
+       155 +          ? ' with ${tools.length} tools: ${tools.map((t) => t.function.name).join(', ')}'
+       156 +          : '';
+       157        developer.log(
+       158 -        'Preparing Ollama chat request for model: $model${ollamaTools != null ? ' with ${tools!.length} tools:
+     ${tools.map((t) => t.function.name).join(', ')}' : ''}',
+           - ${tools.map((t) => t.function.name).join(', ')}' : ''}',
+       158 +        'Preparing Ollama chat request for model: $model$toolsLog',
+       159          name: 'OllamaInferenceRepository',
+       160        );
+       161
+
+⏺ Update Todos
+  ⎿  ☒ Fix incomplete sentence in AI README
+     ☒ Improve null safety in logging statement
+     ☐ Fix exception handling logic in _streamChatRequest
+
+⏺ Now let's fix the exception handling logic to avoid the confusion with ModelNotInstalledException:
+
+⏺ Update(lib/features/ai/repository/ollama_inference_repository.dart)
+  ⎿  Updated lib/features/ai/repository/ollama_inference_repository.dart with 3 additions
+       328            }
+       329          }
+       330        } catch (e) {
+       331 +        if (e is ModelNotInstalledException) {
+       332 +          rethrow;
+       333 +        }
+       334          if (e.toString().contains('not found') &&
+       335              e.toString().contains('model')) {
+       336            throw ModelNotInstalledException(model ?? 'unknown');
+
+⏺ Update Todos
+  ⎿  ☒ Fix incomplete sentence in AI README
+     ☒ Improve null safety in logging statement
+     ☒ Fix exception handling logic in _streamChatRequest
+
+⏺ Let's run the tests to ensure everything still works:
+
+⏺ Bash(fvm flutter test test/features/ai/repository/ollama_inference_repository_test.dart)
+  ⎿  Error: lib/features/ai/repository/ollama_inference_repository.dart:155:26: Error: Property 'length' cannot be accessed on
+     'List<ChatCompletionTool>?' because it is potentially null.
+      - 'List' is from 'dart:core'.
+      - 'ChatCompletionTool' is from 'package:openai_dart/src/generated/schema/schema.dart'
+     ('../../.pub-cache/hosted/pub.dev/openai_dart-0.5.2/lib/src/generated/schema/schema.dart').
+     Try accessing using ?. instead.
+             ? ' with ${tools.length} tools: ${tools.map((t) => t.function.name).join(', ')}'
+                              ^^^^^^
+     lib/features/ai/repository/ollama_inference_repository.dart:155:49: Error: Method 'map' cannot be called on
+     'List<ChatCompletionTool>?' because it is potentially null.
+      - 'List' is from 'dart:core'.
+      - 'ChatCompletionTool' is from 'package:openai_dart/src/generated/schema/schema.dart'
+     ('../../.pub-cache/hosted/pub.dev/openai_dart-0.5.2/lib/src/generated/schema/schema.dart').
+     Try calling using ?. instead.
+     … +22 lines (ctrl+r to see all)
+
+⏺ I need to fix the null safety issue - I should use ollamaTools instead of tools since we've already confirmed ollamaTools is
+  not null:
+
+⏺ Update(lib/features/ai/repository/ollama_inference_repository.dart)
+  ⎿  Updated lib/features/ai/repository/ollama_inference_repository.dart with 2 additions and 2 removals
+       151                .toList()
+       152            : null;
+       153
+       154 -      final toolsLog = ollamaTools != null
+       155 -          ? ' with ${tools.length} tools: ${tools.map((t) => t.function.name).join(', ')}'
+       154 +      final toolsLog = ollamaTools != null && tools != null
+       155 +          ? ' with ${ollamaTools.length} tools: ${tools.map((t) => t.function.name).join(', ')}'
+       156            : '';
+       157        developer.log(
+       158          'Preparing Ollama chat request for model: $model$toolsLog',
+
+⏺ Bash(fvm flutter test test/features/ai/repository/ollama_inference_repository_test.dart)
+  ⎿  Agent pid 36781
+00:00 +0: loading /Users/mn/github/lotti/test/features/ai/repository/ollama_inference_repository_test.dart
+00:01 +0: loading /Users/mn/github/lotti/test/fea
+     … +80 lines (ctrl+r to expand)
+
+⏺ Perfect! All tests pass. I've successfully addressed all three code review comments from Gemini:
+
+  1. Fixed incomplete sentence in AI README - Added the complete description of what happens when no checklists exist for the
+  task
+  2. Improved null safety in logging statement - Removed the use of the null-assertion operator (!) and used a local variable for
+   better null safety
+  3. Fixed exception handling logic - Added explicit check for ModelNotInstalledException to avoid re-checking it with string
+  matching, making the error handling more robust and clear
+
+  All changes have been tested and the Ollama repository tests pass successfully.
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ >                                                                                                                                  │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ? for shortcuts
+
+
+
+
